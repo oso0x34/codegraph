@@ -24,7 +24,7 @@ import {
   Location,
   WriteResult,
 } from './types';
-import { atomicWriteFileSync } from './shared';
+import { atomicWriteFileSync, getCodegraphLaunchCommand } from './shared';
 
 type LineRange = { start: number; end: number };
 
@@ -250,16 +250,27 @@ function escapeRegExp(value: string): string {
 }
 
 function renderCodeGraphMcpChild(): string[] {
+  const { command, args } = getCodegraphLaunchCommand();
   return [
     '  codegraph:',
-    '    command: codegraph',
+    `    command: ${yamlScalar(command)}`,
     '    args:',
-    '      - serve',
-    '      - --mcp',
+    ...args.map((a) => `      - ${yamlScalar(a)}`),
     '    timeout: 120',
     '    connect_timeout: 60',
     '    enabled: true',
   ];
+}
+
+/**
+ * Quote a YAML scalar when it contains characters that make plain-scalar
+ * parsing ambiguous — backslashes (Windows paths) and colons (Windows
+ * drive letters like `C:\...`). Single-quoted YAML escapes only the quote
+ * itself (by doubling), so paths come through verbatim.
+ */
+function yamlScalar(s: string): string {
+  if (/[\\:]/.test(s)) return `'${s.replace(/'/g, "''")}'`;
+  return s;
 }
 
 function renderCodeGraphMcpBlock(): string[] {

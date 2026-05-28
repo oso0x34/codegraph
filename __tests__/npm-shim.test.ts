@@ -57,6 +57,15 @@ function writeLauncher(binDir: string): void {
   fs.chmodSync(p, 0o755);
 }
 
+// A fake bundle launcher that echoes the value of CODEGRAPH_NPM_SHIM_PATH so
+// we can assert the shim forwarded its own path to the spawned bundle (#533).
+function writeEnvEchoLauncher(binDir: string): void {
+  fs.mkdirSync(binDir, { recursive: true });
+  const p = path.join(binDir, 'codegraph');
+  fs.writeFileSync(p, '#!/bin/sh\necho "SHIM_PATH=$CODEGRAPH_NPM_SHIM_PATH"\n');
+  fs.chmodSync(p, 0o755);
+}
+
 // Launch the shim with async spawn so the in-process HTTPS server can respond
 // while it runs (spawnSync would block this event loop and deadlock).
 function runShim(pkgDir: string, args: string[], env: Record<string, string>) {
@@ -115,6 +124,32 @@ describe.skipIf(isWindows)('npm-shim launcher', () => {
     expect(r.stderr).toContain(`@colbymchenry/codegraph-${target}`);
     expect(r.stderr).toContain('--registry=https://registry.npmjs.org');
     expect(r.stderr).toContain('install.sh');
+  });
+
+  it('forwards its own absolute path to the spawned bundle via CODEGRAPH_NPM_SHIM_PATH (#533)', async () => {
+    // The installer (running inside the bundle) reads this env var to
+    // write a `node <shim.js>` MCP command into agent configs on Windows,
+    // skipping the `.cmd` wrapper that flashes a cmd.exe window on every
+    // MCP host reconnect. Asserting this on POSIX is fine — the shim's
+    // env-setting code path runs identically on every OS; the env-var
+    // *consumer* (the installer helper) is what gates on Windows.
+    const pkg = makePkg();
+    const platformPkg = path.join(pkg, 'node_modules', '@colbymchenry', `codegraph-${target}`);
+    writeEnvEchoLauncher(path.join(platformPkg, 'bin'));
+    fs.writeFileSync(path.join(platformPkg, 'package.json'),
+      JSON.stringify({ name: `@colbymchenry/codegraph-${target}`, version: '9.9.9-test' }) + '\n');
+
+    // Explicitly unset in the caller's env to prove the shim is what sets it.
+    const env = { CODEGRAPH_INSTALL_DIR: mkTmp('cache') } as Record<string, string>;
+    delete (process.env as any).CODEGRAPH_NPM_SHIM_PATH;
+    const r = await runShim(pkg, [], env);
+
+    expect(r.status).toBe(0);
+    // Node resolves `__filename` to the realpath, so a macOS tmpdir like
+    // `/var/folders/...` (symlink to `/private/var/folders/...`) appears
+    // realpath'd in the env. Realpath both sides to compare.
+    const expectedShimPath = fs.realpathSync(path.join(pkg, 'npm-shim.js'));
+    expect(r.stdout).toContain(`SHIM_PATH=${expectedShimPath}`);
   });
 });
 

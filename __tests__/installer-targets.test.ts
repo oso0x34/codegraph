@@ -1320,3 +1320,190 @@ function listAllFiles(dir: string): string[] {
   }
   return out;
 }
+
+/**
+ * Windows launch-flash fix (#533): when the agent host spawns `codegraph` on
+ * Windows, npm's `codegraph.cmd` wrapper briefly attaches a visible cmd.exe.
+ * `npm-shim.js` sets `CODEGRAPH_NPM_SHIM_PATH` when it spawns the bundled
+ * Node process this installer code runs inside; the installer reads that
+ * env var and writes `node <shim-path>` into the MCP config instead of bare
+ * `codegraph`, skipping the `.cmd` wrapper entirely.
+ *
+ * The tests mock `process.platform` so they exercise the Windows code path
+ * on macOS / Linux dev machines too. They also explicitly clear / set
+ * `CODEGRAPH_NPM_SHIM_PATH` per-test so the assertion isn't sensitive to
+ * the developer's outer env.
+ */
+describe('Windows launch-flash fix (#533): MCP command form', () => {
+  let tmpHome: string;
+  let tmpCwd: string;
+  let origCwd: string;
+  let homeRestore: { restore: () => void };
+  let shimFile: string;
+  const origPlatform = process.platform;
+  const origShimEnv = process.env.CODEGRAPH_NPM_SHIM_PATH;
+
+  beforeEach(() => {
+    tmpHome = mkTmpDir('home');
+    tmpCwd = mkTmpDir('cwd');
+    origCwd = process.cwd();
+    process.chdir(tmpCwd);
+    homeRestore = setHome(tmpHome);
+    // Use a real file on disk for the shim path so `fs.existsSync(shim)`
+    // (the helper's existence check) passes deterministically.
+    shimFile = path.join(tmpHome, 'npm-shim.js');
+    fs.writeFileSync(shimFile, '// pretend shim\n');
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+    if (origShimEnv === undefined) delete process.env.CODEGRAPH_NPM_SHIM_PATH;
+    else process.env.CODEGRAPH_NPM_SHIM_PATH = origShimEnv;
+    homeRestore.restore();
+    process.chdir(origCwd);
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpCwd, { recursive: true, force: true });
+  });
+
+  function mockWindows(shimPath: string | null): void {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    if (shimPath === null) delete process.env.CODEGRAPH_NPM_SHIM_PATH;
+    else process.env.CODEGRAPH_NPM_SHIM_PATH = shimPath;
+  }
+
+  it('helper returns {node, [shim, serve, --mcp]} on Windows when CODEGRAPH_NPM_SHIM_PATH points to a real file', async () => {
+    mockWindows(shimFile);
+    // Re-require so the module captures the mocked platform / env.
+    const mod = await import('../src/installer/targets/shared');
+    expect(mod.getCodegraphLaunchCommand()).toEqual({
+      command: 'node',
+      args: [shimFile, 'serve', '--mcp'],
+    });
+    expect(mod.getMcpServerConfig()).toEqual({
+      type: 'stdio',
+      command: 'node',
+      args: [shimFile, 'serve', '--mcp'],
+    });
+  });
+
+  it('helper falls back to bare codegraph on Windows when the env var is unset (dev install via npm link)', async () => {
+    mockWindows(null);
+    const mod = await import('../src/installer/targets/shared');
+    expect(mod.getCodegraphLaunchCommand()).toEqual({
+      command: 'codegraph',
+      args: ['serve', '--mcp'],
+    });
+  });
+
+  it('helper falls back to bare codegraph on Windows when CODEGRAPH_NPM_SHIM_PATH points to a nonexistent file', async () => {
+    mockWindows(path.join(tmpHome, 'does-not-exist.js'));
+    const mod = await import('../src/installer/targets/shared');
+    expect(mod.getCodegraphLaunchCommand().command).toBe('codegraph');
+  });
+
+  it('helper ignores CODEGRAPH_NPM_SHIM_PATH on non-Windows platforms', async () => {
+    // macOS/Linux don't have the .cmd flash, so we keep the cleaner `codegraph`.
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    process.env.CODEGRAPH_NPM_SHIM_PATH = shimFile;
+    const mod = await import('../src/installer/targets/shared');
+    expect(mod.getCodegraphLaunchCommand().command).toBe('codegraph');
+  });
+
+  it('claude install on Windows writes the node+shim form into ~/.claude.json', () => {
+    mockWindows(shimFile);
+    getTarget('claude')!.install('global', { autoAllow: true });
+    const cfg = JSON.parse(fs.readFileSync(path.join(tmpHome, '.claude.json'), 'utf-8'));
+    expect(cfg.mcpServers.codegraph).toEqual({
+      type: 'stdio',
+      command: 'node',
+      args: [shimFile, 'serve', '--mcp'],
+    });
+  });
+
+  it('cursor install on Windows preserves --path injection alongside the node+shim form', () => {
+    mockWindows(shimFile);
+    getTarget('cursor')!.install('global', { autoAllow: true });
+    const cfg = JSON.parse(fs.readFileSync(path.join(tmpHome, '.cursor', 'mcp.json'), 'utf-8'));
+    expect(cfg.mcpServers.codegraph).toEqual({
+      type: 'stdio',
+      command: 'node',
+      args: [shimFile, 'serve', '--mcp', '--path', '${workspaceFolder}'],
+    });
+  });
+
+  it('codex install on Windows writes the node+shim form into config.toml', () => {
+    mockWindows(shimFile);
+    getTarget('codex')!.install('global', { autoAllow: true });
+    const toml = fs.readFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'utf-8');
+    expect(toml).toContain('command = "node"');
+    // TOML serializer escapes backslashes inside quoted strings; assert on
+    // both raw and json-encoded forms to be portable.
+    const expectedFirstArg = JSON.stringify(shimFile);
+    expect(toml).toContain(`args = [${expectedFirstArg}, "serve", "--mcp"]`);
+  });
+
+  it('opencode install on Windows writes the node+shim form as a flat command array', () => {
+    mockWindows(shimFile);
+    getTarget('opencode')!.install('global', { autoAllow: true });
+    const cfg = JSON.parse(fs.readFileSync(path.join(tmpHome, '.config', 'opencode', 'opencode.jsonc'), 'utf-8'));
+    expect(cfg.mcp.codegraph).toEqual({
+      type: 'local',
+      command: ['node', shimFile, 'serve', '--mcp'],
+      enabled: true,
+    });
+  });
+
+  it('hermes install on Windows writes the node+shim YAML block', () => {
+    mockWindows(shimFile);
+    getTarget('hermes')!.install('global', { autoAllow: true });
+    const yaml = fs.readFileSync(path.join(tmpHome, '.hermes', 'config.yaml'), 'utf-8');
+    expect(yaml).toContain('  codegraph:');
+    expect(yaml).toContain('    command: node');
+    // shimFile here is a POSIX path with no `\` or `:`, so the renderer's
+    // single-quote-when-ambiguous quoter passes it through unquoted. The
+    // backslash-and-colon path through `yamlScalar` is a tiny pure function
+    // (regex test + string replace) — not worth a separate unit-test
+    // scaffold given how localized it is.
+    expect(yaml).toContain(`      - ${shimFile}`);
+    expect(yaml).toContain('      - serve');
+    expect(yaml).toContain('      - --mcp');
+  });
+
+  it('antigravity install on Windows writes the node+shim form (skips the macOS resolve-path branch)', () => {
+    mockWindows(shimFile);
+    getTarget('antigravity')!.install('global', { autoAllow: true });
+    // Antigravity writes to either ~/.gemini/config/mcp_config.json (unified)
+    // or ~/.gemini/antigravity/mcp_config.json (legacy). In a clean tmpHome
+    // the legacy path wins.
+    const legacy = path.join(tmpHome, '.gemini', 'antigravity', 'mcp_config.json');
+    const unified = path.join(tmpHome, '.gemini', 'config', 'mcp_config.json');
+    const file = fs.existsSync(unified) ? unified : legacy;
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    expect(cfg.mcpServers.codegraph).toEqual({
+      command: 'node',
+      args: [shimFile, 'serve', '--mcp'],
+    });
+  });
+
+  it('gemini install on Windows writes the node+shim form', () => {
+    mockWindows(shimFile);
+    getTarget('gemini')!.install('global', { autoAllow: true });
+    const cfg = JSON.parse(fs.readFileSync(path.join(tmpHome, '.gemini', 'settings.json'), 'utf-8'));
+    expect(cfg.mcpServers.codegraph).toEqual({
+      type: 'stdio',
+      command: 'node',
+      args: [shimFile, 'serve', '--mcp'],
+    });
+  });
+
+  it('kiro install on Windows writes the node+shim form', () => {
+    mockWindows(shimFile);
+    getTarget('kiro')!.install('global', { autoAllow: true });
+    const cfg = JSON.parse(fs.readFileSync(path.join(tmpHome, '.kiro', 'settings', 'mcp.json'), 'utf-8'));
+    expect(cfg.mcpServers.codegraph).toEqual({
+      type: 'stdio',
+      command: 'node',
+      args: [shimFile, 'serve', '--mcp'],
+    });
+  });
+});

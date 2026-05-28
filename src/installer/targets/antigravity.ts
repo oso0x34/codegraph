@@ -65,6 +65,7 @@ import {
   WriteResult,
 } from './types';
 import {
+  getCodegraphLaunchCommand,
   jsonDeepEqual,
   readJsonFile,
   writeJsonFile,
@@ -105,20 +106,16 @@ function preferredMcpConfigPath(): string {
 /**
  * Resolve the on-disk path of the `codegraph` binary so a Mac GUI app
  * launched from Dock/Finder (with a stripped PATH) can find it. Falls
- * back to the bare `codegraph` name when:
- *
- *  - we're not on macOS (Linux GUI apps inherit user PATH; Windows
- *    uses env PATH directly), OR
- *  - the lookup fails for any reason (preserving install in restricted
- *    environments where `which`/`command -v` aren't available).
+ * back to the bare `codegraph` name when the lookup fails (preserving
+ * install in restricted environments where `which`/`command -v` aren't
+ * available).
  *
  * Resolution prefers `command -v` (built-in, no PATH manipulation),
  * with `which` as a fallback. Both are read via the user's interactive
  * shell PATH at install time — that's the right PATH for finding
  * nvm-managed tools like ours.
  */
-function resolveCodegraphCommand(): string {
-  if (process.platform !== 'darwin') return 'codegraph';
+function resolveDarwinCodegraphPath(): string {
   try {
     const resolved = execSync('command -v codegraph || which codegraph', {
       encoding: 'utf-8',
@@ -138,12 +135,18 @@ function resolveCodegraphCommand(): string {
  * `getMcpServerConfig()` because Antigravity (a) rejects the `type`
  * field and (b) needs an absolute command path on macOS — see file
  * header.
+ *
+ * On Windows, defers to `getCodegraphLaunchCommand()` so we get the
+ * `node <npm-shim.js>` form that skips the `.cmd` wrapper (#533).
+ * On macOS, resolves `codegraph` to its absolute path so GUI launches
+ * with a stripped PATH still find the binary. On Linux, the bare name
+ * is correct (Linux GUI apps inherit user PATH).
  */
 function buildAntigravityEntry(): { command: string; args: string[] } {
-  return {
-    command: resolveCodegraphCommand(),
-    args: ['serve', '--mcp'],
-  };
+  if (process.platform === 'darwin') {
+    return { command: resolveDarwinCodegraphPath(), args: ['serve', '--mcp'] };
+  }
+  return getCodegraphLaunchCommand();
 }
 
 class AntigravityTarget implements AgentTarget {

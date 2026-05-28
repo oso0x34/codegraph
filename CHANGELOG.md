@@ -167,6 +167,23 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   calls pay nothing. Most visible on the "deleted everything between
   sessions" case, where MCP now returns the correct empty index instead
   of stale rows. Validated end-to-end on a 10,640-file VS Code index.
+- **Windows: black `cmd.exe` no longer flashes when the agent host launches
+  the MCP server (#533).** Companion to the file-save flash fix above. The
+  `codegraph` command an MCP host spawns resolves on Windows to
+  `codegraph.cmd` — the batch wrapper npm generates for every global
+  package. Spawning a `.cmd` from a console-less host (e.g. Claude Code's
+  Electron process) makes Windows briefly attach a visible `cmd.exe` to
+  interpret the script, even though the script's only job is to
+  `node npm-shim.js`. The installer now writes `node <absolute path to
+  npm-shim.js>` directly into each agent's MCP config (Claude / Cursor /
+  Codex / opencode / Antigravity / Gemini / Kiro / Hermes), skipping the
+  `.cmd` hop entirely. `npm-shim.js` is a plain `.js` (no console
+  allocation) and does the same job — locate the bundled Node + dist, exec.
+  The shim itself sets `CODEGRAPH_NPM_SHIM_PATH` when it spawns the bundle,
+  so the installer reads its own path from there; no environment probing
+  or `npm root -g` shell-out at install time. Falls back to the bare
+  `codegraph` name on macOS / Linux (no `.cmd` wrapper there) and for dev
+  installs that don't go through the shim (`npm link` etc.).
 - **Windows: black console windows no longer flash on every file save / MCP
   reconnect (#485, #510, #530).** v0.9.5 moved the MCP server to a detached
   shared daemon (#411). Detached processes have no inherited console on

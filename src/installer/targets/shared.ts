@@ -12,16 +12,43 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 /**
+ * Resolve the (command, args) pair the agent host should spawn to launch
+ * the codegraph MCP server.
+ *
+ * On Windows, the global npm install puts `codegraph.cmd` on PATH. Spawning
+ * a `.cmd` from a console-less host (e.g. Claude Code's Electron process)
+ * makes Windows briefly attach a visible `cmd.exe` to interpret the batch
+ * script — the launch-side flash users report on every MCP reconnect (#533).
+ * Setting `windowsHide:true` on the host's spawn doesn't help: the host code
+ * is not ours to change, and even when it does set the flag, npm's
+ * `.cmd` wrapper still flashes on some Windows builds.
+ *
+ * Skip the wrapper by writing `node <npm-shim.js>` instead of `codegraph`.
+ * `npm-shim.js` is a plain `.js` (no console allocation), and it does the
+ * exact same indirection (find the bundled Node + dist, exec). The shim
+ * sets `CODEGRAPH_NPM_SHIM_PATH` when it spawns the bundle process this
+ * installer code is running inside, so we know its absolute location.
+ *
+ * Fall back to bare `codegraph` when the env var is missing (dev installs
+ * via `npm link`, source checkouts, etc.) — those paths don't go through
+ * the `.cmd` wrapper, so there's nothing to fix.
+ */
+export function getCodegraphLaunchCommand(): { command: string; args: string[] } {
+  const shim = process.env.CODEGRAPH_NPM_SHIM_PATH;
+  if (process.platform === 'win32' && shim && fs.existsSync(shim)) {
+    return { command: 'node', args: [shim, 'serve', '--mcp'] };
+  }
+  return { command: 'codegraph', args: ['serve', '--mcp'] };
+}
+
+/**
  * The MCP-server config block codegraph injects. Same shape across
  * all JSON-shaped agent configs (Claude, Cursor, opencode), only the
  * surrounding wrapper differs. Codex (TOML) builds its own block.
  */
 export function getMcpServerConfig(): { type: string; command: string; args: string[] } {
-  return {
-    type: 'stdio',
-    command: 'codegraph',
-    args: ['serve', '--mcp'],
-  };
+  const { command, args } = getCodegraphLaunchCommand();
+  return { type: 'stdio', command, args };
 }
 
 /**

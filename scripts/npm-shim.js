@@ -45,7 +45,13 @@ async function main() {
   // Happy path: the npm-installed optional dependency. Fall back to a download
   // when the registry didn't deliver it.
   var resolved = resolveInstalledBundle() || (await selfHealBundle());
-  var res = childProcess.spawnSync(resolved.command, resolved.args, { stdio: 'inherit' });
+  // Tell the spawned bundle where THIS shim file lives. The installer
+  // (running inside the bundle) reads this to write a `node <shim.js>`
+  // form into the MCP config instead of `codegraph` — that form skips the
+  // `codegraph.cmd` npm wrapper which flashes a cmd.exe window every time
+  // an MCP host (re)launches the server on Windows (#533).
+  var env = Object.assign({}, process.env, { CODEGRAPH_NPM_SHIM_PATH: __filename });
+  var res = childProcess.spawnSync(resolved.command, resolved.args, { stdio: 'inherit', env: env });
   if (res.error) {
     process.stderr.write('codegraph: ' + res.error.message + '\n');
     process.exit(1);

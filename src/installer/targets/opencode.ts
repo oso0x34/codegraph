@@ -39,6 +39,7 @@ import {
 } from './types';
 import {
   atomicWriteFileSync,
+  getCodegraphLaunchCommand,
   jsonDeepEqual,
   removeMarkedSection,
   replaceOrAppendMarkedSection,
@@ -97,9 +98,10 @@ function parseConfig(text: string): Record<string, any> {
 }
 
 function getOpencodeServerEntry(): { type: string; command: string[]; enabled: boolean } {
+  const { command, args } = getCodegraphLaunchCommand();
   return {
     type: 'local',
-    command: ['codegraph', 'serve', '--mcp'],
+    command: [command, ...args],
     enabled: true,
   };
 }
