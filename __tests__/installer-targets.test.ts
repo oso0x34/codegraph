@@ -1409,6 +1409,48 @@ describe('Windows launch-flash fix (#533): MCP command form', () => {
     expect(mod.getCodegraphLaunchCommand().command).toBe('codegraph');
   });
 
+  it('helper detects install.ps1 bundle layout via process.execPath + argv[1] (no env var needed)', async () => {
+    // Stand up a bundle-shaped layout: <root>/node.exe + <root>/lib/dist/bin/codegraph.js.
+    const bundleRoot = path.join(tmpHome, 'bundle');
+    const fakeNode = path.join(bundleRoot, 'node.exe');
+    const fakeEntry = path.join(bundleRoot, 'lib', 'dist', 'bin', 'codegraph.js');
+    fs.mkdirSync(path.dirname(fakeEntry), { recursive: true });
+    fs.writeFileSync(fakeNode, ''); // need a real file for existsSync
+    fs.writeFileSync(fakeEntry, '');
+
+    mockWindows(null); // no shim env var — exercise the second branch
+    const origExec = process.execPath;
+    const origArgv1 = process.argv[1];
+    Object.defineProperty(process, 'execPath', { value: fakeNode, configurable: true });
+    process.argv[1] = fakeEntry;
+    try {
+      const mod = await import('../src/installer/targets/shared');
+      expect(mod.getCodegraphLaunchCommand()).toEqual({
+        command: fakeNode,
+        args: ['--liftoff-only', fakeEntry, 'serve', '--mcp'],
+      });
+    } finally {
+      Object.defineProperty(process, 'execPath', { value: origExec, configurable: true });
+      process.argv[1] = origArgv1;
+    }
+  });
+
+  it('install.ps1 detection requires the dist path to match the bundle layout (rejects arbitrary scripts)', async () => {
+    // argv[1] that doesn't end in `lib/dist/bin/codegraph.js` must NOT be
+    // promoted to the MCP command. Otherwise a dev `node my-script.js`
+    // would get baked into agent configs.
+    mockWindows(null);
+    const origArgv1 = process.argv[1];
+    process.argv[1] = path.join(tmpHome, 'not-a-bundle.js');
+    fs.writeFileSync(process.argv[1], '');
+    try {
+      const mod = await import('../src/installer/targets/shared');
+      expect(mod.getCodegraphLaunchCommand().command).toBe('codegraph');
+    } finally {
+      process.argv[1] = origArgv1;
+    }
+  });
+
   it('claude install on Windows writes the node+shim form into ~/.claude.json', () => {
     mockWindows(shimFile);
     getTarget('claude')!.install('global', { autoAllow: true });

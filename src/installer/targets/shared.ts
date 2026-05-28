@@ -15,28 +15,60 @@ import * as path from 'path';
  * Resolve the (command, args) pair the agent host should spawn to launch
  * the codegraph MCP server.
  *
- * On Windows, the global npm install puts `codegraph.cmd` on PATH. Spawning
+ * On Windows, both install paths (`npm install -g @colbymchenry/codegraph`
+ * and `install.ps1`) put a `codegraph.cmd` batch wrapper on PATH. Spawning
  * a `.cmd` from a console-less host (e.g. Claude Code's Electron process)
  * makes Windows briefly attach a visible `cmd.exe` to interpret the batch
  * script — the launch-side flash users report on every MCP reconnect (#533).
- * Setting `windowsHide:true` on the host's spawn doesn't help: the host code
- * is not ours to change, and even when it does set the flag, npm's
- * `.cmd` wrapper still flashes on some Windows builds.
+ * (Node 24's CVE-2024-27980 hardening even forces hosts to use `shell:true`
+ * to spawn `.cmd`, which makes the flash unavoidable for hosts that aren't
+ * ours to patch.)
  *
- * Skip the wrapper by writing `node <npm-shim.js>` instead of `codegraph`.
- * `npm-shim.js` is a plain `.js` (no console allocation), and it does the
- * exact same indirection (find the bundled Node + dist, exec). The shim
- * sets `CODEGRAPH_NPM_SHIM_PATH` when it spawns the bundle process this
- * installer code is running inside, so we know its absolute location.
+ * The fix: write something that isn't a `.cmd` into the MCP config. Two
+ * Windows install layouts get two flavors of fix:
  *
- * Fall back to bare `codegraph` when the env var is missing (dev installs
- * via `npm link`, source checkouts, etc.) — those paths don't go through
- * the `.cmd` wrapper, so there's nothing to fix.
+ *   - **npm install** (`npm install -g @colbymchenry/codegraph`):
+ *     `npm-shim.js` is a plain `.js` that the user's own Node can run —
+ *     no console allocation. The shim sets `CODEGRAPH_NPM_SHIM_PATH` when
+ *     it spawns the bundle process this installer is running inside, so
+ *     we have its absolute path here.
+ *
+ *   - **install.ps1 / install.sh** (`%LocalAppData%/codegraph/current/`):
+ *     no npm-shim layer — the bundled `node.exe` runs `lib/dist/bin/
+ *     codegraph.js` directly via `--liftoff-only`. `process.execPath` is
+ *     that bundled `node.exe`, `process.argv[1]` is that dist entrypoint
+ *     — both absolute, both stable across upgrades (the `current/` dir
+ *     is what the installer updates). Write them directly.
+ *
+ * Fall back to bare `codegraph` on macOS / Linux (no `.cmd` wrapper, no
+ * flash) and for dev installs that don't go through either real launcher
+ * (`npm link`, source checkouts, `node src/bin/codegraph.ts`).
  */
 export function getCodegraphLaunchCommand(): { command: string; args: string[] } {
-  const shim = process.env.CODEGRAPH_NPM_SHIM_PATH;
-  if (process.platform === 'win32' && shim && fs.existsSync(shim)) {
-    return { command: 'node', args: [shim, 'serve', '--mcp'] };
+  if (process.platform === 'win32') {
+    // Path 1 — npm install: shim layer exists.
+    const shim = process.env.CODEGRAPH_NPM_SHIM_PATH;
+    if (shim && fs.existsSync(shim)) {
+      return { command: 'node', args: [shim, 'serve', '--mcp'] };
+    }
+    // Path 2 — install.ps1 bundle: we're running on the bundled node.exe,
+    // with argv[1] pointing to the dist entrypoint. The path-shape regex
+    // is specific to our bundle layout (`<install-root>/lib/dist/bin/
+    // codegraph.js`) to avoid false-positives from arbitrary dev runs.
+    const execPath = process.execPath;
+    const entry = process.argv[1];
+    if (
+      execPath &&
+      entry &&
+      /[/\\]lib[/\\]dist[/\\]bin[/\\]codegraph\.js$/i.test(entry) &&
+      fs.existsSync(execPath) &&
+      fs.existsSync(entry)
+    ) {
+      return {
+        command: execPath,
+        args: ['--liftoff-only', entry, 'serve', '--mcp'],
+      };
+    }
   }
   return { command: 'codegraph', args: ['serve', '--mcp'] };
 }
