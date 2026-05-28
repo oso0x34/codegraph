@@ -1459,12 +1459,11 @@ describe('Windows launch-flash fix (#533): MCP command form', () => {
     const yaml = fs.readFileSync(path.join(tmpHome, '.hermes', 'config.yaml'), 'utf-8');
     expect(yaml).toContain('  codegraph:');
     expect(yaml).toContain('    command: node');
-    // shimFile here is a POSIX path with no `\` or `:`, so the renderer's
-    // single-quote-when-ambiguous quoter passes it through unquoted. The
-    // backslash-and-colon path through `yamlScalar` is a tiny pure function
-    // (regex test + string replace) — not worth a separate unit-test
-    // scaffold given how localized it is.
-    expect(yaml).toContain(`      - ${shimFile}`);
+    // Path may be unquoted (POSIX shimFile) or single-quoted (Windows
+    // shimFile with backslashes / colons). Accept either form.
+    const unquoted = `      - ${shimFile}\n`;
+    const quoted = `      - '${shimFile.replace(/'/g, "''")}'\n`;
+    expect(yaml.includes(unquoted) || yaml.includes(quoted)).toBe(true);
     expect(yaml).toContain('      - serve');
     expect(yaml).toContain('      - --mcp');
   });
